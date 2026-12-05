@@ -1,0 +1,16 @@
+{
+  "mode": "database-write",
+  "scope": "SQLAlchemy single-session commit of Conversation + Analysis rows; no HTTP or analyzer",
+  "conversations": 500,
+  "elapsed_seconds": 2.203,
+  "throughput_per_second": 226.99,
+  "average_latency_ms": 4.3988,
+  "p95_latency_ms": 11.3555,
+  "errors": 0,
+  "error_rate_percent": 0.0,
+  "database_url": "configured SQLAlchemy database (credentials redacted)",
+  "python": "3.11.9",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+  "cpu": "Not reported by OS",
+  "database_configured": true
+}

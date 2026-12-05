@@ -6,7 +6,10 @@ const riskClass = (risk = "Safe") => `risk risk-${risk.toLowerCase()}`;
 const date = (value) => value ? new Date(value).toLocaleString() : "—";
 
 async function request(path, options = {}) {
-  const response = await fetch(`${API}${path}`, options);
+  const token = localStorage.getItem("voiceguard_access_token");
+  const headers = new Headers(options.headers || {});
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(`${API}${path}`, { ...options, headers });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try { message = (await response.json()).detail || message; } catch { /* Response may not be JSON. */ }
@@ -16,6 +19,14 @@ async function request(path, options = {}) {
 }
 
 function Shell({ children }) {
+  const [authEnabled, setAuthEnabled] = useState(false);
+  useEffect(() => {
+    request("/auth/status").then((status) => setAuthEnabled(status.enabled)).catch(() => setAuthEnabled(false));
+  }, []);
+  async function logout() {
+    localStorage.removeItem("voiceguard_access_token");
+    window.location.reload();
+  }
   return <div className="layout">
     <aside className="sidebar">
       <Link to="/" className="brand"><span className="brand-mark">V</span><span>VoiceGuard<small>AI SAFETY PLATFORM</small></span></Link>
@@ -27,6 +38,7 @@ function Shell({ children }) {
         <NavLink to="/policies">Company policies</NavLink>
       </nav>
       <div className="sidebar-foot"><span className="dot" /> Safety engine online</div>
+      {authEnabled && <button className="sidebar-foot logout-button" type="button" onClick={logout}>Sign out</button>}
     </aside>
     <main className="main"><header className="topbar"><span>Conversation assurance</span><span className="top-chip">AUDIT CONSOLE</span></header>{children}</main>
   </div>;
@@ -125,6 +137,72 @@ function Policies() {
   </div></Shell>;
 }
 
-export default function App() {
+function Login({ onAuthenticated }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function login(event) {
+    event.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`${API}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.detail || "Invalid credentials");
+      }
+      const payload = await response.json();
+      if (payload.enabled) localStorage.setItem("voiceguard_access_token", payload.access_token);
+      onAuthenticated();
+    } catch (loginError) {
+      setError(loginError.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <main className="login-shell"><form className="login-card" onSubmit={login}>
+    <div className="login-brand"><span className="brand-mark">V</span><span>VoiceGuard<small>AI SAFETY PLATFORM</small></span></div>
+    <div className="eyebrow">ADMINISTRATOR ACCESS</div>
+    <h1>Sign in to VoiceGuard</h1>
+    <p>Authenticate before viewing transcripts or audit results.</p>
+    {error && <div className="alert">{error}</div>}
+    <label className="form-field"><span>Username</span><input autoComplete="username" required value={username} onChange={(event) => setUsername(event.target.value)} /></label>
+    <label className="form-field"><span>Password</span><input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+    <button className="button button-primary login-button" disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button>
+  </form></main>;
+}
+
+function AuthGate() {
+  const [state, setState] = useState({ loading: true, authenticated: false });
+
+  async function checkAuthentication() {
+    try {
+      const status = await request("/auth/status");
+      if (!status.enabled) {
+        setState({ loading: false, authenticated: true });
+        return;
+      }
+      await request("/auth/me");
+      setState({ loading: false, authenticated: true });
+    } catch {
+      setState({ loading: false, authenticated: false });
+    }
+  }
+
+  useEffect(() => { checkAuthentication(); }, []);
+
+  if (state.loading) return <main className="login-shell"><div className="login-loading">Verifying session…</div></main>;
+  if (!state.authenticated) return <Login onAuthenticated={() => setState({ loading: false, authenticated: true })} />;
   return <Routes><Route path="/" element={<Dashboard />} /><Route path="/upload" element={<Upload />} /><Route path="/history" element={<History />} /><Route path="/conversations/:id" element={<Details />} /><Route path="/policies" element={<Policies />} /><Route path="*" element={<Dashboard />} /></Routes>;
+}
+
+export default function App() {
+  return <AuthGate />;
 }

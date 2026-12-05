@@ -1,6 +1,10 @@
 import os
+import tempfile
+import uuid
+from pathlib import Path
 
-os.environ["DATABASE_URL"] = "sqlite:///./test_voiceguard.db"
+_TEST_DATABASE = Path(tempfile.gettempdir()) / f"voiceguard-tests-{uuid.uuid4().hex}.db"
+os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DATABASE.as_posix()}"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,3 +25,8 @@ def reset_database():
 def client():
     with TestClient(app) as test_client:
         yield test_client
+
+
+def pytest_sessionfinish(session, exitstatus):
+    engine.dispose()
+    _TEST_DATABASE.unlink(missing_ok=True)

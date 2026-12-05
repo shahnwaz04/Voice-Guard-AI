@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import hmac
 import io
 import logging
 import uuid
@@ -13,16 +14,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import MAX_UPLOAD_BYTES
+from app.core.auth import auth_enabled, create_access_token, require_admin
+from app.core.config import AUTH_PASSWORD, AUTH_USERNAME
 from app.database.session import SessionLocal, get_db
-from app.models import Analysis, Conversation, Policy
+from app.models import Analysis, BatchJob, Conversation, Policy
 from app.services.analyzer import RISK_ORDER, analyze, contextual_analysis
 from app.services.transcripts import TranscriptError, parse_transcript
 
 logger = logging.getLogger("voiceguard")
 router = APIRouter(prefix="/api")
-batch_jobs = {}
-
-
 class PolicyRule(BaseModel):
     phrase: str = Field(min_length=1, max_length=300)
     category: str = Field(default="Company policy violation", max_length=100)
@@ -35,6 +35,11 @@ class PolicyInput(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     content: str = Field(min_length=1, max_length=10000)
     rules: list[PolicyRule] = Field(default_factory=list, max_length=100)
+
+
+class LoginInput(BaseModel):
+    username: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=1, max_length=512)
 
 
 def _active_policy(db: Session) -> Policy:
@@ -102,8 +107,31 @@ def health():
     return {"status": "ok"}
 
 
+@router.get("/auth/status")
+def auth_status():
+    return {"enabled": auth_enabled()}
+
+
+@router.post("/auth/login")
+def login(payload: LoginInput):
+    if not auth_enabled():
+        return {"enabled": False, "access_token": "", "username": payload.username}
+    valid_username = hmac.compare_digest(payload.username, AUTH_USERNAME)
+    valid_password = hmac.compare_digest(payload.password, AUTH_PASSWORD)
+    if not valid_username or not valid_password:
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    return {"enabled": True, "access_token": create_access_token(AUTH_USERNAME), "username": AUTH_USERNAME}
+
+
+@router.get("/auth/me")
+def auth_me(username: str | None = Depends(require_admin)):
+    if not auth_enabled():
+        return {"authenticated": True, "enabled": False, "username": "local"}
+    return {"authenticated": True, "enabled": True, "username": username}
+
+
 @router.post("/conversations", status_code=201)
-async def upload_conversation(file: UploadFile = File(...), idempotency_key: str | None = Form(default=None), db: Session = Depends(get_db)):
+async def upload_conversation(file: UploadFile = File(...), idempotency_key: str | None = Form(default=None), db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     if not file.filename:
         raise HTTPException(400, "A filename is required.")
     if len(file.filename) > 255:
@@ -123,7 +151,7 @@ async def upload_conversation(file: UploadFile = File(...), idempotency_key: str
 
 
 @router.get("/conversations")
-def list_conversations(limit: int = 100, offset: int = 0, db: Session = Depends(get_db)):
+def list_conversations(limit: int = 100, offset: int = 0, db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     if not 1 <= limit <= 500 or offset < 0:
         raise HTTPException(422, "limit must be 1-500 and offset must be non-negative.")
     rows = db.scalars(select(Conversation).order_by(desc(Conversation.created_at)).offset(offset).limit(limit)).all()
@@ -131,7 +159,7 @@ def list_conversations(limit: int = 100, offset: int = 0, db: Session = Depends(
 
 
 @router.get("/conversations/{conversation_id}")
-def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
+def get_conversation(conversation_id: str, db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     try:
         conversation = db.get(Conversation, str(uuid.UUID(conversation_id)))
     except ValueError as exc:
@@ -142,9 +170,12 @@ def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
 
 
 def _process_batch(batch_id: str, entries: list[dict]):
-    batch_jobs[batch_id]["status"] = "processing"
     outcomes = []
     with SessionLocal() as db:
+        job = db.get(BatchJob, batch_id)
+        if job:
+            job.status = "processing"
+            db.commit()
         for index, entry in enumerate(entries):
             try:
                 conversation, duplicate = _analyze_and_store(db, entry["messages"], entry["source_name"], entry["key"])
@@ -153,11 +184,17 @@ def _process_batch(batch_id: str, entries: list[dict]):
                 logger.exception("Batch item %s failed", index)
                 db.rollback()
                 outcomes.append({"index": index, "status": "error", "error": "Analysis could not be stored."})
-    batch_jobs[batch_id].update(status="complete", results=outcomes, completed_at=datetime.now(timezone.utc).isoformat())
+        job = db.get(BatchJob, batch_id)
+        if job:
+            job.status = "complete"
+            job.completed = len(outcomes)
+            job.results = outcomes
+            job.completed_at = datetime.now(timezone.utc)
+            db.commit()
 
 
 @router.post("/conversations/batch", status_code=202)
-async def batch_conversations(background_tasks: BackgroundTasks, files: list[UploadFile] = File(...)):
+async def batch_conversations(background_tasks: BackgroundTasks, files: list[UploadFile] = File(...), _admin: str | None = Depends(require_admin)):
     if not files or len(files) > 500:
         raise HTTPException(422, "Provide between 1 and 500 transcript files per batch.")
     entries = []
@@ -178,21 +215,29 @@ async def batch_conversations(background_tasks: BackgroundTasks, files: list[Upl
         key = hashlib.sha256(upload.filename.encode() + b"\0" + data).hexdigest()
         entries.append({"messages": messages, "source_name": upload.filename, "key": key})
     batch_id = str(uuid.uuid4())
-    batch_jobs[batch_id] = {"id": batch_id, "status": "queued", "total": len(entries), "results": []}
+    with SessionLocal() as db:
+        job = BatchJob(id=batch_id, status="queued", total=len(entries), completed=0, results=[], error=None)
+        db.add(job)
+        db.commit()
     background_tasks.add_task(_process_batch, batch_id, entries)
-    return batch_jobs[batch_id]
+    return {"id": batch_id, "status": "queued", "total": len(entries), "completed": 0, "results": []}
 
 
 @router.get("/batches/{batch_id}")
-def get_batch(batch_id: str):
-    batch = batch_jobs.get(batch_id)
-    if not batch:
+def get_batch(batch_id: str, _admin: str | None = Depends(require_admin)):
+    with SessionLocal() as db:
+        job = db.get(BatchJob, batch_id)
+    if not job:
         raise HTTPException(404, "Batch not found.")
-    return batch
+    return {
+        "id": job.id, "status": job.status, "total": job.total, "completed": job.completed,
+        "results": job.results, "error": job.error,
+        "created_at": job.created_at, "completed_at": job.completed_at,
+    }
 
 
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
+def dashboard(db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     total = db.scalar(select(func.count(Conversation.id))) or 0
     risk_counts = dict(db.execute(select(Analysis.risk_level, func.count()).group_by(Analysis.risk_level)).all())
     flagged = total - risk_counts.get("Safe", 0)
@@ -218,14 +263,14 @@ def dashboard(db: Session = Depends(get_db)):
 
 
 @router.get("/policies")
-def list_policies(db: Session = Depends(get_db)):
+def list_policies(db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     active = _active_policy(db)
     history = db.scalars(select(Policy).order_by(desc(Policy.version))).all()
     return {"active": active, "history": history}
 
 
 @router.post("/policies", status_code=201)
-def create_policy(payload: PolicyInput, db: Session = Depends(get_db)):
+def create_policy(payload: PolicyInput, db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     current = _active_policy(db)
     db.query(Policy).filter(Policy.active.is_(True)).update({Policy.active: False})
     policy = Policy(version=current.version + 1, title=payload.title, content=payload.content,
@@ -237,7 +282,7 @@ def create_policy(payload: PolicyInput, db: Session = Depends(get_db)):
 
 
 @router.get("/reports.csv")
-def download_report(db: Session = Depends(get_db)):
+def download_report(db: Session = Depends(get_db), _admin: str | None = Depends(require_admin)):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["conversation_id", "timestamp", "risk_level", "risk_score", "status", "policy_version", "categories", "summary"])

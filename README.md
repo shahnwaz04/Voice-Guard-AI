@@ -57,6 +57,10 @@ npm run dev
 | `LLM_ENDPOINT` | unset | Optional approved contextual-analysis HTTP endpoint |
 | `LLM_API_KEY` | unset | Optional bearer token for the configured endpoint |
 | `VITE_API_URL` | `http://localhost:8000/api` | Frontend API base URL (Vite build-time setting) |
+| `VOICEGUARD_ADMIN_USERNAME` | unset | Optional admin login username; when unset together with password, the local app opens without a sign-in page |
+| `VOICEGUARD_ADMIN_PASSWORD` | unset | Optional admin password; set with username to enable login |
+| `VOICEGUARD_AUTH_SECRET` | local development fallback | HMAC signing secret for admin bearer tokens; configure a strong random secret if enabling login |
+| `VOICEGUARD_AUTH_TOKEN_TTL_SECONDS` | `28800` | Admin session lifetime in seconds |
 
 ## API and sample data
 
@@ -88,8 +92,34 @@ python benchmarks/run_benchmark.py --count 100000
 
 It generates synthetic transcripts across six scenarios (safe, false promise, privacy, abusive language, misleading information, and unsafe advice) and records wall-clock time, throughput, average and p95 per-item latency, error count, and environment in `benchmarks/latest-results.json`.
 
-Measured in this implementation environment: 100,000 generated conversations in 5.721 s; 17,479.4 conversations/s; average 0.0565 ms and p95 0.0746 ms per deterministic analysis; 0 errors. Host: Windows 11 Home build 26300, Python 3.11.9, Intel Core i3-1115G4 @ 3.00 GHz, 7.75 GiB RAM. These are single-process, in-process measurements and deliberately exclude PostgreSQL writes, HTTP, background batch scheduling, and any LLM. They are not a full-stack 100,000-calls/day capacity claim and are hardware-dependent; see the generated JSON for scenario counts and full platform string.
+### Separate measured benchmark scopes
+
+The repository now contains three distinct benchmark outputs:
+
+1. `benchmarks/latest-results.json`: deterministic Python engine only.
+2. `benchmarks/latest-api-benchmark.json`: multipart HTTP + parsing + analysis + PostgreSQL, measured from inside the API container.
+3. `benchmarks/latest-db-benchmark.json`: direct SQLAlchemy PostgreSQL writes of `Conversation` plus `Analysis`, with no HTTP or analyzer.
+
+Run the full-stack benchmark against Compose:
+
+```powershell
+docker compose up --build -d
+docker compose exec -e PYTHONPATH=/app api python benchmarks/run_fullstack_benchmark.py --mode api --count 500 --concurrency 10 --base-url http://localhost:8000/api
+docker compose exec -e PYTHONPATH=/app api python benchmarks/run_fullstack_benchmark.py --mode db --count 500 --concurrency 1
+```
+
+The API benchmark output was 500 requests in 10.592 s at 47.20 req/s, 205.3845 ms average and 367.1926 ms p95, with 0 errors. The direct database benchmark was 500 two-row audit writes in 2.203 s at 226.99 writes/s, 4.3988 ms average and 11.3555 ms p95, with 0 errors. The rerun deterministic engine benchmark was 100,000 conversations in 3.685 s at 27,137.55 analyses/s, 0.0366 ms average and 0.0471 ms p95, with 0 errors. These measurements are scoped, non-concurrent Windows/container/WSL observations, not proof of production scale or 100,000 daily calls capacity.
+
+## Authentication, authorization, rate limiting and retention
+
+The API and SPA require a signed admin bearer session only when both `VOICEGUARD_ADMIN_USERNAME` and `VOICEGUARD_ADMIN_PASSWORD` are configured. By default, Compose leaves them unset so local evaluation opens directly to the dashboard. To enable the sign-in screen, set both variables and `VOICEGUARD_AUTH_SECRET` before startup.
+
+This is a single-admin implementation: it does not provide role-based authorization, identity-provider/OIDC integration, tenant isolation, refresh tokens, account lockout, MFA, or revoked-session storage. All operational endpoints (`conversations`, uploads, batch jobs, dashboard, policies, and CSV reports) require the admin session; health and authentication endpoints remain public.
+
+No API rate limiting is implemented. No configurable audit retention policy or deletion workflow exists. PostgreSQL volume retention is therefore implicit and permanent until administrators remove records manually or alter the database. LLM/provider calls are optional and send transcript text only to a configured endpoint.
+
+Before production use: add OIDC/enterprise identity integration, RBAC, per-tenant data isolation, API rate limits, account lockout/MFA, distributed session revocation, retention schedules, secure audit export, access logging, and immutable audit backup.
 
 ## Operational limits
 
-The current batch endpoint accepts up to 500 files per request and uses FastAPI background tasks (in-process, non-durable queue); multi-worker production deployments should replace it with a durable queue and persist batch state. Schema creation uses SQLAlchemy `create_all`; use a migration system before evolving production schemas. Rules are explainable and conservative but are not a substitute for human review, legal/privacy advice, or a calibrated domain-specific classifier.
+The batch endpoint accepts up to 500 files per request and persists batch status in PostgreSQL, but processing still uses FastAPI background tasks (in-process, non-durable queue). A worker or process restart can interrupt jobs without automatic retry; multi-worker production deployments need a durable queue and retry/reaper process. Batch status records are not themselves automatically retained or purged. Schema creation uses SQLAlchemy `create_all`; use a migration system before evolving production schemas. Rules are explainable and conservative but are not a substitute for human review, legal/privacy advice, or a calibrated domain-specific classifier.

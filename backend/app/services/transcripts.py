@@ -40,7 +40,12 @@ def parse_transcript(filename: str, data: bytes) -> list[dict[str, str]]:
         if extension == "json":
             return _normalize_messages(json.loads(text))
         if extension == "csv":
-            rows = list(csv.DictReader(io.StringIO(text)))
+            reader = csv.DictReader(io.StringIO(text))
+            if reader.fieldnames:
+                reader.fieldnames = [field.strip() if field else field for field in reader.fieldnames]
+            rows = []
+            for raw_row in reader:
+                rows.append({str(key).strip(): str(value).strip() if value is not None else "" for key, value in raw_row.items()})
             if not rows or not {"speaker", "text"}.issubset(rows[0].keys()):
                 raise TranscriptError("CSV must have speaker and text columns.")
             return _normalize_messages(rows)

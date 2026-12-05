@@ -1,0 +1,19 @@
+{
+  "mode": "full-stack-api",
+  "scope": "multipart HTTP upload + FastAPI parsing + deterministic/contextual decision + PostgreSQL transaction",
+  "conversations": 500,
+  "concurrency": 10,
+  "elapsed_seconds": 10.592,
+  "throughput_per_second": 47.2,
+  "average_latency_ms": 205.3845,
+  "p95_latency_ms": 367.1926,
+  "errors": 0,
+  "error_rate_percent": 0.0,
+  "http_status_counts": {
+    "201": 500
+  },
+  "python": "3.11.9",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+  "cpu": "Not reported by OS",
+  "database_configured": true
+}
