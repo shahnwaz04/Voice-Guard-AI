@@ -3,7 +3,7 @@
 **Candidate Name:** Md Shahnwaz  
 **Institution & Roll Identifier:** VIT Vellore – 23BCE0210  
 **GitHub Repository:** https://github.com/shahnwaz04/Voice-Guard-AI  
-**Target Commit Hash:** REPLACE WITH FINAL 40-CHARACTER SHA AFTER COMMIT
+**Target Commit Hash:** 2877ecae0b9832cb9950615a6842a93b88004375
 
 ## 1. Problem Definition
 
