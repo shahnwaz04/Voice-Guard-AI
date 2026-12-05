@@ -1,0 +1,21 @@
+{
+  "conversations": 100000,
+  "elapsed_seconds": 5.721,
+  "throughput_per_second": 17479.4,
+  "average_latency_ms": 0.0565,
+  "p95_latency_ms": 0.0746,
+  "errors": 0,
+  "error_rate_percent": 0.0,
+  "scope": "in-process deterministic engine only; excludes HTTP, PostgreSQL, batch queue, and contextual provider",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "cpu": "Intel64 Family 6 Model 140 Stepping 2, GenuineIntel",
+  "generated_scenario_counts": {
+    "Safe": 16667,
+    "False promise": 16667,
+    "Privacy": 16667,
+    "Abusive language": 16667,
+    "Misleading information": 16666,
+    "Unsafe advice": 16666
+  }
+}

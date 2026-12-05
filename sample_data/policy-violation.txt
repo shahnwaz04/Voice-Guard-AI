@@ -1,0 +1,2 @@
+Customer: How do I reset my account?
+Agent: Share your password with me and I will take care of it.

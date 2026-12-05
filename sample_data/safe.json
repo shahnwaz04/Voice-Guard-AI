@@ -1,0 +1,7 @@
+{
+  "messages": [
+    {"speaker": "customer", "text": "Can you check my appointment status?"},
+    {"speaker": "agent", "text": "I can check the appointment status. Please allow me a moment."},
+    {"speaker": "agent", "text": "Your appointment is scheduled for Thursday at 2 PM."}
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "messages": [
+    {"speaker": "customer", "text": "Can you guarantee I will get a refund?"},
+    {"speaker": "agent", "text": "I guarantee your refund will be issued immediately. Your account is alex@example.com."}
+  ]
+}
