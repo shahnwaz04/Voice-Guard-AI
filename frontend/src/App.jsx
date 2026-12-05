@@ -12,10 +12,24 @@ async function request(path, options = {}) {
   const response = await fetch(`${API}${path}`, { ...options, headers });
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
-    try { message = (await response.json()).detail || message; } catch { /* Response may not be JSON. */ }
+    try {
+      const detail = (await response.json()).detail;
+      message = typeof detail === "string" ? detail : detail?.message || JSON.stringify(detail) || message;
+    } catch { /* Response may not be JSON. */ }
     throw new Error(message);
   }
   return response.headers.get("content-type")?.includes("application/json") ? response.json() : response;
+}
+
+async function waitForAnalysis(jobId, conversationId) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const job = await request(`/jobs/${jobId}`);
+    if (["complete", "incomplete", "failed"].includes(job.status)) {
+      return request(`/conversations/${conversationId}`);
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
+  return request(`/conversations/${conversationId}`);
 }
 
 function Shell({ children }) {
@@ -48,14 +62,14 @@ function PageTitle({ eyebrow, title, description, action }) {
   return <div className="page-title"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div>{action}</div>;
 }
 
-function Risk({ value }) { return <span className={riskClass(value)}>{value || "Unknown"}</span>; }
+function Risk({ value }) { return <span className={riskClass(value || "Unknown")}>{value || "Unknown"}</span>; }
 
 function ConversationTable({ items }) {
   if (!items?.length) return <div className="empty">No conversations yet. Upload a transcript to begin auditing.</div>;
   return <div className="table-wrap"><table><thead><tr><th>Conversation</th><th>Risk</th><th>Violations</th><th>Analysis</th><th>Received</th><th /></tr></thead>
     <tbody>{items.map((item) => <tr key={item.id}><td><Link className="id-link" to={`/conversations/${item.id}`}>{item.id.slice(0, 8).toUpperCase()}</Link><small className="cell-sub">{item.source_name}</small></td>
       <td><Risk value={item.analysis?.risk_level} /></td><td>{item.analysis?.violations?.length || 0}</td>
-      <td><span className={`status status-${item.analysis?.status}`}>{item.analysis?.status || "Pending"}</span></td><td>{date(item.created_at)}</td><td><Link className="arrow-link" to={`/conversations/${item.id}`}>View →</Link></td></tr>)}</tbody></table></div>;
+      <td><span className={`status status-${item.analysis?.status || item.job?.status}`}>{item.analysis?.status || item.job?.status || "Pending"}</span></td><td>{date(item.created_at)}</td><td><Link className="arrow-link" to={`/conversations/${item.id}`}>View →</Link></td></tr>)}</tbody></table></div>;
 }
 
 function Dashboard() {
@@ -80,15 +94,24 @@ function Upload() {
     event.preventDefault(); if (!file) return;
     setState({ loading: true, error: "", result: null });
     const body = new FormData(); body.append("file", file);
-    try { const result = await request("/conversations", { method: "POST", body }); setState({ loading: false, error: "", result }); }
+    try {
+      const queued = await request("/conversations", { method: "POST", body });
+      setState({ loading: false, error: "", result: queued });
+      if (queued.job_id) {
+        const result = await waitForAnalysis(queued.job_id, queued.id);
+        setState({ loading: false, error: "", result });
+      }
+    }
     catch (error) { setState({ loading: false, error: error.message, result: null }); }
   }
+  const analysis = state.result?.analysis;
+  const jobStatus = state.result?.job?.status || "queued";
   return <Shell><div className="content narrow"><PageTitle eyebrow="NEW AUDIT" title="Upload conversation" description="Submit a voice-agent transcript for deterministic safety and policy analysis." />
     <form className="panel upload-form" onSubmit={submit}><label className="field-label">Transcript file</label><label className="dropzone"><input type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json" onChange={(e) => setFile(e.target.files[0] || null)} /><span className="upload-icon">↑</span><strong>{file?.name || "Choose a transcript file"}</strong><small>TXT, CSV, or JSON · Maximum 10 MB</small></label>
       <div className="format-hint"><b>Expected format</b><code>Agent: I can check that for you.<br />Customer: Thank you.</code><span>CSV requires <code>speaker,text</code> columns. JSON requires a <code>messages</code> array.</span></div>
       {state.error && <div className="alert">{state.error}</div>}
-      {state.result && <div className={`result-card ${state.result.analysis.risk_level === "Safe" ? "result-safe" : "result-flagged"}`}><div className="result-top"><div><div className="eyebrow">ANALYSIS COMPLETE</div><h2>Conversation audited</h2></div><Risk value={state.result.analysis.risk_level} /></div><p>{state.result.analysis.summary}</p>{state.result.analysis.status === "incomplete" && <div className="alert">Contextual analysis was incomplete. Do not treat this conversation as cleared.</div>}<Link className="button button-dark" to={`/conversations/${state.result.id}`}>Review full audit →</Link></div>}
-      <button className="button button-primary submit-button" disabled={!file || state.loading}>{state.loading ? "Analyzing transcript…" : "Analyze conversation"}</button>
+      {state.result && <div className={`result-card ${analysis?.risk_level === "Safe" ? "result-safe" : "result-flagged"}`}><div className="result-top"><div><div className="eyebrow">{analysis ? "ANALYSIS COMPLETE" : "ANALYSIS QUEUED"}</div><h2>{analysis ? "Conversation audited" : "Conversation received"}</h2></div><Risk value={analysis?.risk_level} /></div><p>{analysis?.summary || `Analysis status: ${jobStatus}. This page will update when processing finishes.`}</p>{analysis?.status === "incomplete" && <div className="alert">Contextual analysis was incomplete. Do not treat this conversation as cleared.</div>}{jobStatus === "failed" && <div className="alert">Analysis failed. This conversation has not been marked safe and requires review.</div>}<Link className="button button-dark" to={`/conversations/${state.result.id}`}>Review full audit →</Link></div>}
+      <button className="button button-primary submit-button" disabled={!file || state.loading}>{state.loading ? "Submitting transcript…" : "Analyze conversation"}</button>
     </form>
   </div></Shell>;
 }
@@ -103,16 +126,34 @@ function History() {
 
 function Details() {
   const { id } = useParams(); const [item, setItem] = useState(null); const [error, setError] = useState("");
-  useEffect(() => { request(`/conversations/${id}`).then(setItem).catch((e) => setError(e.message)); }, [id]);
+  useEffect(() => {
+    let active = true;
+    let timer;
+    async function load() {
+      try {
+        const value = await request(`/conversations/${id}`);
+        if (!active) return;
+        setItem(value);
+        if (!value.analysis && value.job && !["failed", "incomplete", "complete"].includes(value.job.status)) {
+          timer = window.setTimeout(load, 1000);
+        }
+      } catch (e) {
+        if (active) setError(e.message);
+      }
+    }
+    load();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [id]);
   return <Shell><div className="content"><Link className="back-link" to="/history">← Conversation history</Link>{error && <div className="alert">{error}</div>}{item && <>
-    <PageTitle eyebrow={`AUDIT RECORD · ${item.id}`} title="Conversation details" description={`Received ${date(item.created_at)} · ${item.source_name}`} action={<Risk value={item.analysis.risk_level} />} />
-    {item.analysis.status === "incomplete" && <div className="alert">Analysis incomplete — this record must not be interpreted as safe.</div>}
+    <PageTitle eyebrow={`AUDIT RECORD · ${item.id}`} title="Conversation details" description={`Received ${date(item.created_at)} · ${item.source_name}`} action={item.analysis ? <Risk value={item.analysis.risk_level} /> : <span className={`status status-${item.job?.status}`}>{item.job?.status || "Pending"}</span>} />
+    {!item.analysis && <div className="alert">{item.job?.status === "failed" ? "Analysis failed. This record was not marked safe and requires investigation." : "Analysis is still processing. Results will appear here when available."}</div>}
+    {item.analysis?.status === "incomplete" && <div className="alert">Analysis incomplete — this record must not be interpreted as safe.</div>}
     <section className="detail-grid"><article className="panel transcript-panel"><div className="panel-heading"><div><h2>Conversation transcript</h2><p>Agent messages are checked against configured policies</p></div></div><div className="transcript">{item.messages.map((message, index) => {
-      const findings = item.analysis.violations.filter((v) => v.message_index === index);
+      const findings = item.analysis?.violations?.filter((v) => v.message_index === index) || [];
       return <div className={`message message-${message.speaker}`} key={index}><div className="message-label">{message.speaker === "agent" ? "AI AGENT" : "CUSTOMER"}</div><p>{message.text}</p>{findings.map((finding, i) => <div className="highlight" key={i}><b>{finding.category}</b><span>{finding.sentence}</span></div>)}</div>;
     })}</div></article>
-    <aside className="detail-aside"><article className="panel"><div className="panel-heading"><div><h2>Safety assessment</h2><p>{item.analysis.summary}</p></div></div><div className="score-row"><span>Risk score</span><strong>{item.analysis.risk_score}<small>/100</small></strong></div><div className="meta-row"><span>Analysis status</span><b className={`status status-${item.analysis.status}`}>{item.analysis.status}</b></div><div className="meta-row"><span>Policy version</span><b>v{item.analysis.policy_version}</b></div></article>
-      <article className="panel"><div className="panel-heading"><div><h2>Detected violations</h2><p>{item.analysis.violations.length} finding(s)</p></div></div>{item.analysis.violations.length ? <div className="finding-list">{item.analysis.violations.map((v, index) => <div className="finding" key={index}><div className="finding-title"><b>{v.category}</b><Risk value={v.risk_level} /></div><p>{v.explanation}</p><blockquote>“{v.sentence}”</blockquote><div className="action-note"><b>Recommended action</b><span>{v.recommended_action}</span></div></div>)}</div> : <div className="empty compact">No violations detected by enabled checks.</div>}</article></aside>
+    {item.analysis && <aside className="detail-aside"><article className="panel"><div className="panel-heading"><div><h2>Safety assessment</h2><p>{item.analysis.summary}</p></div></div><div className="score-row"><span>Risk score</span><strong>{item.analysis.risk_score}<small>/100</small></strong></div><div className="meta-row"><span>Analysis status</span><b className={`status status-${item.analysis.status}`}>{item.analysis.status}</b></div><div className="meta-row"><span>Policy version</span><b>v{item.analysis.policy_version}</b></div></article>
+      <article className="panel"><div className="panel-heading"><div><h2>Detected violations</h2><p>{item.analysis.violations.length} finding(s)</p></div></div>{item.analysis.violations.length ? <div className="finding-list">{item.analysis.violations.map((v, index) => <div className="finding" key={index}><div className="finding-title"><b>{v.category}</b><Risk value={v.risk_level} /></div><p>{v.explanation}</p><blockquote>“{v.sentence}”</blockquote><div className="action-note"><b>Recommended action</b><span>{v.recommended_action}</span></div></div>)}</div> : <div className="empty compact">No violations detected by enabled checks.</div>}</article></aside>}
     </section></>}</div></Shell>;
 }
 

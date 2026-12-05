@@ -2,7 +2,7 @@ services:
   db:
     image: postgres:16.9-alpine
     environment:
-      POSTGRES_DB: voiceguard
+      POSTGRES_DB: ${POSTGRES_DB:-voiceguard}
       POSTGRES_USER: voiceguard
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voiceguard-local-only}
     healthcheck:
@@ -12,22 +12,65 @@ services:
       retries: 20
     volumes:
       - postgres_data:/var/lib/postgresql/data
+  migrate:
+    build: .
+    command: ["alembic", "-c", "alembic.ini", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://voiceguard:${POSTGRES_PASSWORD:-voiceguard-local-only}@db:5432/${POSTGRES_DB:-voiceguard}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
   api:
     build: .
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${API_WORKERS:-2}"]
     environment:
-      DATABASE_URL: postgresql+psycopg://voiceguard:${POSTGRES_PASSWORD:-voiceguard-local-only}@db:5432/voiceguard
+      DATABASE_URL: postgresql+psycopg://voiceguard:${POSTGRES_PASSWORD:-voiceguard-local-only}@db:5432/${POSTGRES_DB:-voiceguard}
       LLM_ENDPOINT: ${LLM_ENDPOINT:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       MAX_UPLOAD_BYTES: 10485760
+      VOICEGUARD_DB_POOL_SIZE: ${VOICEGUARD_DB_POOL_SIZE:-5}
+      VOICEGUARD_DB_MAX_OVERFLOW: ${VOICEGUARD_DB_MAX_OVERFLOW:-5}
+      VOICEGUARD_DB_POOL_TIMEOUT_SECONDS: ${VOICEGUARD_DB_POOL_TIMEOUT_SECONDS:-30}
       VOICEGUARD_ADMIN_USERNAME: ${VOICEGUARD_ADMIN_USERNAME:-}
       VOICEGUARD_ADMIN_PASSWORD: ${VOICEGUARD_ADMIN_PASSWORD:-}
       VOICEGUARD_AUTH_SECRET: ${VOICEGUARD_AUTH_SECRET:-}
       VOICEGUARD_AUTH_TOKEN_TTL_SECONDS: ${VOICEGUARD_AUTH_TOKEN_TTL_SECONDS:-28800}
+      VOICEGUARD_WEBHOOK_SECRET: ${VOICEGUARD_WEBHOOK_SECRET:-}
+      VOICEGUARD_JOB_LEASE_SECONDS: ${VOICEGUARD_JOB_LEASE_SECONDS:-90}
+      VOICEGUARD_JOB_MAX_ATTEMPTS: ${VOICEGUARD_JOB_MAX_ATTEMPTS:-5}
+      VOICEGUARD_JOB_RETRY_BASE_SECONDS: ${VOICEGUARD_JOB_RETRY_BASE_SECONDS:-1}
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker", "--concurrency", "${WORKER_CONCURRENCY:-4}", "--poll-interval", "${VOICEGUARD_WORKER_POLL_INTERVAL:-0.5}"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://voiceguard:${POSTGRES_PASSWORD:-voiceguard-local-only}@db:5432/${POSTGRES_DB:-voiceguard}
+      LLM_ENDPOINT: ${LLM_ENDPOINT:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      VOICEGUARD_DB_POOL_SIZE: ${VOICEGUARD_DB_POOL_SIZE:-5}
+      VOICEGUARD_DB_MAX_OVERFLOW: ${VOICEGUARD_DB_MAX_OVERFLOW:-5}
+      VOICEGUARD_DB_POOL_TIMEOUT_SECONDS: ${VOICEGUARD_DB_POOL_TIMEOUT_SECONDS:-30}
+      VOICEGUARD_JOB_LEASE_SECONDS: ${VOICEGUARD_JOB_LEASE_SECONDS:-90}
+      VOICEGUARD_JOB_MAX_ATTEMPTS: ${VOICEGUARD_JOB_MAX_ATTEMPTS:-5}
+      VOICEGUARD_JOB_RETRY_BASE_SECONDS: ${VOICEGUARD_JOB_RETRY_BASE_SECONDS:-1}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
   web:
     build:
       context: ./frontend
@@ -35,8 +78,9 @@ services:
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api}
     ports:
-      - "5173:80"
+      - "${WEB_PORT:-5173}:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 volumes:
   postgres_data:

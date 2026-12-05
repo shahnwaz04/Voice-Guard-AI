@@ -12,7 +12,7 @@ Autonomous voice agents can make unauthorized commitments, expose customer data,
 
 ## 3. Solution Approach with Use Cases
 
-An operator uploads TXT, CSV, or JSON conversations. Deterministic checks analyze each agent message for risky promises, personal-data patterns, abuse, unsafe advice, selected misleading claims, and configured policy phrases. Optional contextual analysis can be connected through an explicitly configured HTTP endpoint. Operators can add versioned policies, inspect evidence and recommendations, browse previous records, submit batches, and export a CSV report. Provider errors are retained as incomplete, non-safe audits.
+An operator uploads TXT, CSV, or JSON conversations, or an external platform sends a provider-neutral `conversation.completed` event to the signed webhook. Deterministic checks analyze each agent message for risky promises, personal-data patterns, abuse, unsafe advice, selected misleading claims, and configured policy phrases. Optional contextual analysis can be connected through an explicitly configured HTTP endpoint. Operators can add versioned policies, inspect evidence and recommendations, browse previous records, submit batches, and export a CSV report. Provider errors are retained as incomplete, non-safe audits.
 
 ## 4. User Interface Design
 
@@ -20,7 +20,7 @@ The responsive React interface provides five requested views: dashboard, upload,
 
 ## 5. System Architecture & Technical Approach
 
-React/Vite communicates with FastAPI. SQLAlchemy persists conversations, analyses, and versioned policies in PostgreSQL (SQLite supports local tests). TXT/CSV/JSON parsing validates speaker and message structure. An explainable Python rules engine assigns Safe/Low/Medium/High/Critical based on the highest finding. A configurable JSON contextual-analysis adapter is optional; no API key or provider is bundled. Docker Compose starts PostgreSQL, API, and UI. CSV is the implemented downloadable report format.
+React/Vite communicates with FastAPI. SQLAlchemy persists conversations, analyses, and versioned policies in PostgreSQL (SQLite supports local tests). TXT/CSV/JSON parsing validates speaker and message structure. The generic webhook verifies HMAC-SHA256 over raw request bytes and uses the event ID for idempotency; it does not claim a provider-specific format. An incomplete webhook audit returns an explicit conflict and is not reported as successfully complete on retry. An explainable Python rules engine assigns Safe/Low/Medium/High/Critical based on the highest finding. A configurable JSON contextual-analysis adapter is optional; no API key or provider is bundled. Docker Compose starts PostgreSQL, API, and UI. CSV is the implemented downloadable report format.
 
 ## 6. Invariants, Concurrency & Edge Conditions
 

@@ -1,3 +1,3 @@
-from app.models.entities import Analysis, BatchJob, Conversation, Policy
+from app.models.entities import Analysis, AnalysisJob, BatchItem, BatchJob, Conversation, Policy
 
-__all__ = ["Analysis", "BatchJob", "Conversation", "Policy"]
+__all__ = ["Analysis", "AnalysisJob", "BatchItem", "BatchJob", "Conversation", "Policy"]
